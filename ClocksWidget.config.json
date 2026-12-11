@@ -1,0 +1,15 @@
+{
+  "progressColor" : "#FFA7A9",
+  "pomoNumberFontSize" : 38,
+  "pomoRingWidth" : 5,
+  "showClock" : true,
+  "clockFontSize" : 34,
+  "dateFontSize" : 12,
+  "showPomodoro" : true,
+  "textColor" : "#F06A7E",
+  "说明" : "SodaClock：两个时钟可分别拖动\/开关，位置、配色与字号自动保存。",
+  "pomodoroFrame" : "1305,605,130,130",
+  "clockFrame" : "1233,726,260,76",
+  "pomoRingSize" : 130,
+  "durationMinutes" : 45
+}

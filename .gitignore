@@ -1,0 +1,6 @@
+# 编译产物
+ClocksWidget.app/Contents/MacOS/ClocksWidget
+*.bak
+# 临时/预览文件
+*.tmp
+.tools/
