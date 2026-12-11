@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 // MARK: - 配置路径与工具
 
@@ -49,8 +50,7 @@ func rectFrom(_ s: String?) -> NSRect? {
     return NSRect(x: CGFloat(p[0]), y: CGFloat(p[1]), width: CGFloat(p[2]), height: CGFloat(p[3]))
 }
 
-// MARK: - 预设配色方案（SodaClock 汽水色系）
-// 每套方案：主文字色 / 圆环进度色 / 辅助说明色，追求清爽通透的"汽水感"。
+// MARK: - 配色方案（SodaClock 汽水色系）
 
 struct ColorPreset {
     let name: String
@@ -77,6 +77,20 @@ let colorPresets: [ColorPreset] = [
                 progress: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.32, alpha: 1)),
 ]
 
+// MARK: - 视觉效果 / 时钟样式
+
+enum ColorEffect: String {
+    case solid     // 纯色
+    case gradient  // 双色渐变（文字色 → 圆环色）
+    case rainbow   // 流动彩虹
+}
+
+enum ClockStyle: String {
+    case classic   // 经典单行
+    case flipCard  // 翻页卡片（静态）
+    case flip      // 翻页动画
+}
+
 // MARK: - 主题（可变，设置面板保存后实时更新）
 
 struct Theme {
@@ -92,13 +106,18 @@ struct Theme {
     var pomodoroFrame: NSRect? = nil
 
     // 可调字号 / 尺寸
-    var clockFontSize: CGFloat = 34     // 数字时钟时间字号
-    var dateFontSize: CGFloat = 12      // 日期字号
-    var pomoNumberFontSize: CGFloat = 38 // 番茄钟中心数字字号
-    var pomoRingSize: CGFloat = 130     // 番茄钟窗口/圆环边长
-    var pomoRingWidth: CGFloat = 5      // 圆环线宽
+    var clockFontSize: CGFloat = 34
+    var dateFontSize: CGFloat = 12
+    var pomoNumberFontSize: CGFloat = 38
+    var pomoRingSize: CGFloat = 130
+    var pomoRingWidth: CGFloat = 5
 
-    /// 由 text/progress 派生的半透明色，保证任何配色下层次一致
+    // 新增：文字/圆环/日期的着色效果，时钟样式
+    var textEffect: ColorEffect = .solid
+    var ringEffect: ColorEffect = .solid
+    var dateEffect: ColorEffect = .solid
+    var clockStyle: ClockStyle = .classic
+
     mutating func rebuildDerivedColors() {
         secondary = text.withAlphaComponent(0.62)
         track = progress.withAlphaComponent(0.16)
@@ -121,16 +140,12 @@ struct Theme {
         guard let data = try? Data(contentsOf: configURL()),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return t }
-        if let s = json["textColor"] as? String {
-            t.text = color(from: s, fallback: t.text)
-        }
-        if let s = json["progressColor"] as? String {
-            t.progress = color(from: s, fallback: t.progress)
-        }
+        if let s = json["textColor"] as? String { t.text = color(from: s, fallback: t.text) }
+        if let s = json["progressColor"] as? String { t.progress = color(from: s, fallback: t.progress) }
         t.rebuildDerivedColors()
         if let m = json["durationMinutes"] as? Int, m > 0 { t.durationMinutes = m }
-        if let v = json["showClock"] as? Bool { t.showClock = v }
-        if let v = json["showPomodoro"] as? Bool { t.showPomodoro = v }
+        // 显隐状态不再持久化：旧版本会把隐藏态写进配置，重启后窗口不出现，用户误以为"显示不了"。
+        // 运行时可随时用菜单隐藏；下次启动一律显示。
         t.clockFrame = rectFrom(json["clockFrame"] as? String)
         t.pomodoroFrame = rectFrom(json["pomodoroFrame"] as? String)
         if let v = json["clockFontSize"] as? CGFloat, v >= 12 && v <= 80 { t.clockFontSize = v }
@@ -138,6 +153,10 @@ struct Theme {
         if let v = json["pomoNumberFontSize"] as? CGFloat, v >= 16 && v <= 90 { t.pomoNumberFontSize = v }
         if let v = json["pomoRingSize"] as? CGFloat, v >= 80 && v <= 400 { t.pomoRingSize = v }
         if let v = json["pomoRingWidth"] as? CGFloat, v >= 1 && v <= 20 { t.pomoRingWidth = v }
+        if let s = json["textEffect"] as? String, let e = ColorEffect(rawValue: s) { t.textEffect = e }
+        if let s = json["ringEffect"] as? String, let e = ColorEffect(rawValue: s) { t.ringEffect = e }
+        if let s = json["dateEffect"] as? String, let e = ColorEffect(rawValue: s) { t.dateEffect = e }
+        if let s = json["clockStyle"] as? String, let e = ClockStyle(rawValue: s) { t.clockStyle = e }
         return t
     }
 
@@ -146,14 +165,16 @@ struct Theme {
             "textColor": hexString(text),
             "progressColor": hexString(progress),
             "durationMinutes": durationMinutes,
-            "showClock": showClock,
-            "showPomodoro": showPomodoro,
             "clockFontSize": clockFontSize,
             "dateFontSize": dateFontSize,
             "pomoNumberFontSize": pomoNumberFontSize,
             "pomoRingSize": pomoRingSize,
             "pomoRingWidth": pomoRingWidth,
-            "说明": "SodaClock：两个时钟可分别拖动/开关，位置、配色与字号自动保存。"
+            "textEffect": textEffect.rawValue,
+            "ringEffect": ringEffect.rawValue,
+            "dateEffect": dateEffect.rawValue,
+            "clockStyle": clockStyle.rawValue,
+            "说明": "SodaClock：两个时钟可分别拖动/开关，位置、配色、着色效果与字号自动保存。"
         ]
         if let r = clockFrame { dict["clockFrame"] = rectString(r) }
         if let r = pomodoroFrame { dict["pomodoroFrame"] = rectString(r) }
@@ -165,14 +186,9 @@ struct Theme {
 
 var theme = Theme.load()
 
-// MARK: - 置顶层级
-// 屏幕保护层（1000，与屏保同级），可盖住普通 app 窗口。
-// 注意：CGWindowLevelKey(rawValue: 14) 是 kCGMaximumWindowLevelKey（2147483631），
-// 系统极限层会导致窗口不被正常合成，务必用屏保层（key 13 / .screenSaver = 1000）。
-// 更关键的是：ClocksPanel 继承 NSPanel，其 hidesOnDeactivate 默认为 true，
-// 点击别的 app 使本 app 失活时窗口会被系统自动隐藏——这才是"切换 app 就消失"的根因，
-// 必须在 makePanel 里显式设为 false（开源 SkyLightWindow 用 NSWindow 规避了这一点）。
-// CLOCKS_LEVEL 环境变量仅用于自测覆盖。
+// MARK: - 置顶层级（沿用已验证的修复）
+// kCGMaximumWindowLevelKey(14) 会导致窗口不被合成，必须用屏保层(key 13 / 1000)。
+// ClocksPanel 的 hidesOnDeactivate 默认 true，点击别的 app 会被系统隐藏 —— makePanel 显式关闭。
 let kTopLevel: NSWindow.Level = {
     if let s = ProcessInfo.processInfo.environment["CLOCKS_LEVEL"], let v = Int(s) {
         return NSWindow.Level(rawValue: v)
@@ -180,21 +196,117 @@ let kTopLevel: NSWindow.Level = {
     return .screenSaver
 }()
 
+// MARK: - 渐变工具
+
+func makeGradient(effect: ColorEffect, phase: CGFloat) -> CGGradient? {
+    let rgb = CGColorSpaceCreateDeviceRGB()
+    switch effect {
+    case .solid:
+        return nil
+    case .gradient:
+        let c1 = (theme.text.usingColorSpace(.deviceRGB) ?? theme.text).cgColor
+        let c2 = (theme.progress.usingColorSpace(.deviceRGB) ?? theme.progress).cgColor
+        return CGGradient(colorsSpace: rgb, colors: [c1, c2] as CFArray, locations: nil)
+    case .rainbow:
+        var colors: [CGColor] = []
+        for i in 0..<7 {
+            let h = (CGFloat(i) / 7 + phase).truncatingRemainder(dividingBy: 1)
+            let c = NSColor(deviceHue: h, saturation: 0.82, brightness: 0.96, alpha: 1)
+            colors.append((c.usingColorSpace(.deviceRGB) ?? c).cgColor)
+        }
+        return CGGradient(colorsSpace: rgb, colors: colors as CFArray, locations: nil)
+    }
+}
+
+/// 用富文本绘制文字：纯色直接画；渐变/彩虹先画白色遮罩，再用 .sourceIn 把渐变填进字形。
+func drawAttributedText(_ attr: NSAttributedString, in rect: NSRect,
+                        effect: ColorEffect, solid: NSColor,
+                        shadow: NSShadow?, phase: CGFloat) {
+    let ts = attr.size()
+    let dr = NSRect(x: rect.minX + (rect.width - ts.width) / 2,
+                    y: rect.minY + (rect.height - ts.height) / 2,
+                    width: ts.width, height: ts.height)
+    guard ts.width > 0, ts.height > 0 else { return }
+
+    if effect == .solid {
+        let a = NSMutableAttributedString(attributedString: attr)
+        let all = NSMakeRange(0, a.length)
+        a.addAttribute(.foregroundColor, value: solid, range: all)
+        if let sh = shadow { a.addAttribute(.shadow, value: sh, range: all) }
+        a.draw(in: dr)
+        return
+    }
+
+    guard let ctx = NSGraphicsContext.current?.cgContext,
+          let grad = makeGradient(effect: effect, phase: phase) else {
+        let a = NSMutableAttributedString(attributedString: attr)
+        a.addAttribute(.foregroundColor, value: solid, range: NSMakeRange(0, a.length))
+        a.draw(in: dr)
+        return
+    }
+
+    ctx.saveGState()
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    let mask = NSMutableAttributedString(attributedString: attr)
+    let all = NSMakeRange(0, mask.length)
+    mask.addAttribute(.foregroundColor, value: NSColor.white, range: all)
+    mask.removeAttribute(.shadow, range: all)
+    mask.draw(in: dr)
+    ctx.setBlendMode(.sourceIn)
+    ctx.addRect(dr); ctx.clip()
+    ctx.drawLinearGradient(grad,
+                           start: CGPoint(x: dr.minX, y: dr.minY),
+                           end: CGPoint(x: dr.maxX, y: dr.minY),
+                           options: [])
+    ctx.endTransparencyLayer()
+    ctx.restoreGState()
+}
+
+func drawStyledText(_ s: String, font: NSFont, in rect: NSRect,
+                    effect: ColorEffect, solid: NSColor,
+                    shadow: NSShadow?, phase: CGFloat) {
+    let para = NSMutableParagraphStyle()
+    para.alignment = .center
+    let attr = NSAttributedString(string: s, attributes: [.font: font, .paragraphStyle: para])
+    drawAttributedText(attr, in: rect, effect: effect, solid: solid, shadow: shadow, phase: phase)
+}
+
+extension NSBezierPath {
+    /// NSBezierPath → CGPath，用于把描边弧转成可裁剪路径以填充渐变
+    var cgPath: CGPath {
+        let path = CGMutablePath()
+        var pts = [CGPoint](repeating: .zero, count: 3)
+        for i in 0..<elementCount {
+            let type = element(at: i, associatedPoints: &pts)
+            switch type {
+            case .moveTo: path.move(to: pts[0])
+            case .lineTo: path.addLine(to: pts[0])
+            case .curveTo: path.addCurve(to: pts[2], control1: pts[0], control2: pts[1])
+            case .closePath: path.closeSubpath()
+            case .cubicCurveTo, .quadraticCurveTo: break
+            @unknown default: break
+            }
+        }
+        return path
+    }
+}
+
 // MARK: - 视图
 
 class ClocksPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { NSApp.terminate(nil) } // ESC
+        if event.keyCode == 53 { NSApp.terminate(nil) }
         else { super.keyDown(with: event) }
     }
 }
 
-/// 圆环进度条：缺口从 12 点起顺时针扩大，蓝色剩余部分随时间顺时针消退。
-/// 用 clockwise:false + endAngle=90+360*progress，视觉上即"顺时针倒计时"。
+/// 圆环进度条：缺口从 12 点起顺时针扩大，剩余部分随时间顺时针消退。
 class CircularProgressView: NSView {
     var progress: CGFloat = 1.0
+    var effect: ColorEffect = .solid
+    var phase: CGFloat = 0
 
     override func draw(_ dirtyRect: NSRect) {
         let lw = theme.pomoRingWidth
@@ -209,84 +321,242 @@ class CircularProgressView: NSView {
         track.lineWidth = lw
         track.stroke()
 
-        if progress > 0.001 {
+        guard progress > 0.001 else { return }
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius,
+                      startAngle: 90, endAngle: 90 + 360 * progress, clockwise: false)
+        arc.lineWidth = lw
+        arc.lineCapStyle = .round
+
+        if effect == .solid {
             let sh = NSShadow()
             sh.shadowColor = theme.progress.withAlphaComponent(0.35)
             sh.shadowBlurRadius = 3
             sh.set()
             theme.progress.setStroke()
-            let arc = NSBezierPath()
-            // 顺时针：从 12 点起，缺口顺时针扩大 => 逆时针绘制剩余弧
-            arc.appendArc(withCenter: center, radius: radius,
-                          startAngle: 90, endAngle: 90 + 360 * progress, clockwise: false)
-            arc.lineWidth = lw
-            arc.lineCapStyle = .round
             arc.stroke()
             let noShadow = NSShadow()
             noShadow.shadowBlurRadius = 0
             noShadow.set()
+        } else if let ctx = NSGraphicsContext.current?.cgContext,
+                  let grad = makeGradient(effect: effect, phase: phase) {
+            ctx.saveGState()
+            ctx.addPath(arc.cgPath)
+            ctx.setLineWidth(lw)
+            ctx.setLineCap(.round)
+            ctx.replacePathWithStrokedPath()
+            ctx.clip()
+            ctx.drawLinearGradient(grad,
+                                   start: CGPoint(x: rect.minX, y: rect.minY),
+                                   end: CGPoint(x: rect.maxX, y: rect.maxY),
+                                   options: [])
+            ctx.restoreGState()
         }
     }
 }
 
-/// 圆心数字：分钟大字居中，秒作为右上角小号上标（秒表风格）。
-class NumberView: NSView {
-    var title: String = "45"
-    var fontSize: CGFloat = 38
-    var showSeconds = true
-    var seconds = "00"
+/// 单行文字（日期）：支持纯色 / 渐变 / 彩虹
+class EffectLabel: NSView {
+    var string: String = ""
+    var font: NSFont = NSFont.systemFont(ofSize: 12)
+    var effect: ColorEffect = .solid
+    var solid: NSColor = .labelColor
+    var textShadow: NSShadow?
+    var phase: CGFloat = 0
 
     override func draw(_ dirtyRect: NSRect) {
-        let mainAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium),
-            .foregroundColor: theme.text, .shadow: theme.shadow
-        ]
-        let main = NSAttributedString(string: title, attributes: mainAttrs)
-        let mainSize = main.size()
-        let mainX = (bounds.width - mainSize.width) / 2
-        let mainY = (bounds.height - mainSize.height) / 2
-        main.draw(at: NSPoint(x: mainX, y: mainY))
-
-        // 秒：贴在分钟右上角的小号上标，避免上下堆叠的怪异感
-        if showSeconds {
-            let secFont = max(10, fontSize * 0.34)
-            let subAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: secFont, weight: .regular),
-                .foregroundColor: theme.secondary, .shadow: theme.shadow
-            ]
-            let sub = NSAttributedString(string: ":\(seconds)", attributes: subAttrs)
-            let subSize = sub.size()
-            let subX = mainX + mainSize.width + 1
-            let subY = mainY + mainSize.height - subSize.height - 2
-            sub.draw(at: NSPoint(x: subX, y: subY))
-        }
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        let attr = NSAttributedString(string: string, attributes: [.font: font, .paragraphStyle: para])
+        drawAttributedText(attr, in: bounds, effect: effect, solid: solid, shadow: textShadow, phase: phase)
     }
 }
 
-/// 可拖动容器：按住拖动移动窗口；原地点击（未拖动）触发 onTap。
-/// 直接监听 mouseDown/Dragged/Up 并显式 setFrameOrigin，绕开 accessory 窗口首鼠事件丢失。
+/// 数字时钟：经典单行 / 翻页卡片 / 翻页动画
+class ClockView: NSView {
+    var text: String = "00:00:00"
+    var style: ClockStyle = .classic
+    var fontSize: CGFloat = 34
+    var effect: ColorEffect = .solid
+    var textShadow: NSShadow?
+    var phase: CGFloat = 0
+
+    private var chars: [Character] = []
+    private var prevChars: [Character] = []
+    private var flipStart: Date?
+
+    func setText(_ s: String) {
+        guard s != text else { return }
+        if style == .flip {
+            let new = Array(s)
+            if new.count == chars.count && !chars.isEmpty {
+                prevChars = chars
+                flipStart = Date()
+            } else {
+                prevChars = []
+                flipStart = nil
+            }
+            chars = new
+        }
+        text = s
+        needsDisplay = true
+    }
+
+    func advanceFlip() {
+        if let st = flipStart, Date().timeIntervalSince(st) > 0.34 {
+            flipStart = nil
+            prevChars = []
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        switch style {
+        case .classic:
+            let f = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
+            drawStyledText(text, font: f, in: bounds, effect: effect,
+                           solid: theme.text, shadow: textShadow, phase: phase)
+        case .flipCard, .flip:
+            drawFlip()
+        }
+    }
+
+    private func drawFlip() {
+        let arr = Array(text)
+        let f = NSFont.monospacedDigitSystemFont(ofSize: fontSize * 0.92, weight: .medium)
+        let cw = fontSize * 0.62
+        let ch = fontSize * 1.16
+        let gap = fontSize * 0.07
+        let colonW = fontSize * 0.26
+        var total: CGFloat = 0
+        for c in arr { total += (c == ":") ? colonW + gap : cw + gap }
+        if !arr.isEmpty { total -= gap }
+        var x = bounds.midX - total / 2
+        let y = bounds.midY - ch / 2
+
+        var animating = false
+        var p: CGFloat = 0
+        if style == .flip, let st = flipStart {
+            p = CGFloat(min(1, max(0, Date().timeIntervalSince(st) / 0.32)))
+            animating = p < 1 && prevChars.count == arr.count
+        }
+
+        for (i, c) in arr.enumerated() {
+            if c == ":" {
+                drawStyledText(":", font: f,
+                               in: NSRect(x: x, y: y, width: colonW, height: ch),
+                               effect: effect, solid: theme.text, shadow: nil, phase: phase)
+                x += colonW + gap
+            } else {
+                let card = NSRect(x: x, y: y, width: cw, height: ch)
+                let changed = animating && prevChars[i] != c
+                drawFlipCard(card: card, ch: c,
+                             old: changed ? prevChars[i] : nil,
+                             progress: changed ? p : 1, font: f)
+                x += cw + gap
+            }
+        }
+    }
+
+    private func drawFlipCard(card: NSRect, ch: Character, old: Character?,
+                              progress: CGFloat, font: NSFont) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let r = max(3, card.width * 0.10)
+        let bgPath = NSBezierPath(roundedRect: card, xRadius: r, yRadius: r)
+
+        let sh = NSShadow()
+        sh.shadowColor = NSColor.black.withAlphaComponent(0.22)
+        sh.shadowBlurRadius = 4
+        sh.shadowOffset = NSSize(width: 0, height: -2)
+        sh.set()
+        NSColor(white: 0.20, alpha: 1).setFill()
+        bgPath.fill()
+        NSShadow().set()
+
+        let top = NSRect(x: card.minX, y: card.midY, width: card.width, height: card.height / 2)
+        let bot = NSRect(x: card.minX, y: card.minY, width: card.width, height: card.height / 2)
+        ctx.saveGState()
+        bgPath.addClip()
+        NSColor(white: 0.27, alpha: 1).setFill(); NSBezierPath(rect: top).fill()
+        NSColor(white: 0.17, alpha: 1).setFill(); NSBezierPath(rect: bot).fill()
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        NSBezierPath(rect: NSRect(x: card.minX, y: card.midY - 0.6, width: card.width, height: 1.2)).fill()
+        ctx.restoreGState()
+
+        if let old = old, progress < 1 {
+            if progress < 0.5 {
+                // 上半：旧数字向内翻（1→0），背后透出新数字
+                drawHalf(String(ch), card: card, top: true, scaleY: 1, font: font)
+                drawHalf(String(old), card: card, top: false, scaleY: 1, font: font)
+                drawHalf(String(old), card: card, top: true, scaleY: 1 - 2 * progress, font: font)
+            } else {
+                // 下半：新数字从中心翻出（0→1）
+                drawHalf(String(ch), card: card, top: true, scaleY: 1, font: font)
+                drawHalf(String(old), card: card, top: false, scaleY: 1, font: font)
+                drawHalf(String(ch), card: card, top: false, scaleY: 2 * progress - 1, font: font)
+            }
+        } else {
+            drawHalf(String(ch), card: card, top: true, scaleY: 1, font: font)
+            drawHalf(String(ch), card: card, top: false, scaleY: 1, font: font)
+        }
+    }
+
+    private func drawHalf(_ s: String, card: NSRect, top: Bool,
+                          scaleY: CGFloat, font: NSFont) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, scaleY > 0.001 else { return }
+        let half = NSRect(x: card.minX, y: top ? card.midY : card.minY,
+                          width: card.width, height: card.height / 2)
+        ctx.saveGState()
+        ctx.addRect(half); ctx.clip()
+        let anchor = card.midY
+        ctx.translateBy(x: 0, y: anchor)
+        ctx.scaleBy(x: 1, y: scaleY)
+        ctx.translateBy(x: 0, y: -anchor)
+        drawStyledText(s, font: font, in: card, effect: effect,
+                       solid: NSColor.white, shadow: nil, phase: phase)
+        ctx.restoreGState()
+    }
+}
+
+/// 番茄钟圆心：分钟大字 + 秒号小字，同一行基线对齐，整体居中。
+class PomoNumberView: NSView {
+    var title: String = "45"
+    var seconds: String = "00"
+    var showSeconds = true
+    var fontSize: CGFloat = 38
+    var effect: ColorEffect = .solid
+    var phase: CGFloat = 0
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !title.isEmpty else { return }
+        let mainFont = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
+        let mas = NSMutableAttributedString()
+        if showSeconds {
+            let secFont = NSFont.monospacedDigitSystemFont(ofSize: max(11, fontSize * 0.42),
+                                                           weight: .light)
+            mas.append(NSAttributedString(string: title, attributes: [.font: mainFont]))
+            mas.append(NSAttributedString(string: ":\(seconds)",
+                                          attributes: [.font: secFont,
+                                                       .foregroundColor: theme.secondary]))
+        } else {
+            mas.append(NSAttributedString(string: title, attributes: [.font: mainFont]))
+        }
+        drawAttributedText(mas, in: bounds, effect: effect,
+                           solid: theme.text, shadow: theme.shadow, phase: phase)
+    }
+}
+
+/// 可拖动容器：按住拖动移动窗口；原地点击触发 onTap。
 class DragView: NSView {
     var onTap: (() -> Void)?
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
     private var didDrag = false
 
-    /// accessory app 中首鼠事件也要送达，保证点击/拖动在其他 app 激活时生效
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { beginDrag(at: NSEvent.mouseLocation) }
+    override func mouseDragged(with event: NSEvent) { moveDrag(to: NSEvent.mouseLocation) }
+    override func mouseUp(with event: NSEvent) { finishDrag(tap: !didDrag) }
 
-    override func mouseDown(with event: NSEvent) {
-        beginDrag(at: NSEvent.mouseLocation)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        moveDrag(to: NSEvent.mouseLocation)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        finishDrag(tap: !didDrag)
-    }
-
-    // 拖动核心（屏幕坐标）；抽出来便于自测与复用
     func beginDrag(at p: NSPoint) {
         dragStartMouse = p
         dragStartOrigin = window?.frame.origin
@@ -307,159 +577,347 @@ class DragView: NSView {
         if tap { onTap?() }
     }
 
-    /// 所有鼠标事件都归 DragView，避免被子视图（文字/圆环）吞掉
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        return self
+    override func hitTest(_ point: NSPoint) -> NSView? { return self }
+    override func rightMouseDown(with event: NSEvent) { super.rightMouseDown(with: event) }
+}
+
+// MARK: - 设置面板（SwiftUI，自管 NSWindow + NSHostingController）
+// 本环境 swiftc 单文件编译不支持 @State/@Published 外部宏，
+// 故用 ObservableObject + 手动 objectWillChange.send() 驱动绑定，全部由 @ObservedObject 承载。
+
+private func settingsColor(from c: NSColor) -> Color {
+    let x = c.usingColorSpace(.deviceRGB) ?? c
+    return Color(red: Double(x.redComponent), green: Double(x.greenComponent),
+                 blue: Double(x.blueComponent), opacity: Double(x.alphaComponent))
+}
+
+private func settingsNSColor(from c: Color) -> NSColor {
+    if #available(macOS 12.0, *) { return NSColor(c) }
+    return .blue
+}
+
+extension ColorEffect: CaseIterable {}
+extension ClockStyle: CaseIterable {}
+
+final class SettingsModel: ObservableObject {
+    var onLiveChange: (() -> Void)?
+    private var updating = false
+
+    var textColor: Color = settingsColor(from: theme.text) {
+        didSet { if !updating { presetName = "自定义" }; notifyChange() }
+    }
+    var ringColor: Color = settingsColor(from: theme.progress) {
+        didSet { if !updating { presetName = "自定义" }; notifyChange() }
+    }
+    var presetName: String = "自定义" { didSet { notifyChange() } }
+    var textEffect: ColorEffect = theme.textEffect { didSet { notifyChange() } }
+    var ringEffect: ColorEffect = theme.ringEffect { didSet { notifyChange() } }
+    var dateEffect: ColorEffect = theme.dateEffect { didSet { notifyChange() } }
+    var clockStyle: ClockStyle = theme.clockStyle { didSet { notifyChange() } }
+    var duration: Double = Double(theme.durationMinutes) { didSet { notifyChange() } }
+    var clockFontSize: Double = Double(theme.clockFontSize) { didSet { notifyChange() } }
+    var dateFontSize: Double = Double(theme.dateFontSize) { didSet { notifyChange() } }
+    var pomoFontSize: Double = Double(theme.pomoNumberFontSize) { didSet { notifyChange() } }
+    var ringSize: Double = Double(theme.pomoRingSize) { didSet { notifyChange() } }
+
+    /// 每次设置变化都通知 SwiftUI 重绘，并触发主窗口实时预览
+    private func notifyChange() {
+        objectWillChange.send()
+        onLiveChange?()
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        // 让 AppKit 显示 view.menu
-        super.rightMouseDown(with: event)
+    init() {
+        let t = hexString(theme.text), r = hexString(theme.progress)
+        presetName = colorPresets.first(where: { hexString($0.text) == t && hexString($0.progress) == r })?.name ?? "自定义"
+    }
+
+    var presetBinding: Binding<String> {
+        Binding(get: { self.presetName }, set: { self.applyPreset($0) })
+    }
+
+    func applyPreset(_ name: String) {
+        guard let p = colorPresets.first(where: { $0.name == name }) else { return }
+        updating = true
+        textColor = settingsColor(from: p.text)
+        ringColor = settingsColor(from: p.progress)
+        updating = false
+        presetName = name
+        notifyChange()
     }
 }
 
-// MARK: - 设置面板
+private struct SettingsView: View {
+    @ObservedObject var model: SettingsModel
+    let onSave: () -> Void
+    let onCancel: () -> Void
 
-class SettingsWindowController: NSWindowController, NSWindowDelegate {
-    private let presetPopup = NSPopUpButton(frame: NSRect(x: 135, y: 501, width: 180, height: 26), pullsDown: false)
-    private let textWell = NSColorWell(frame: NSRect(x: 135, y: 461, width: 80, height: 28))
-    private let progressWell = NSColorWell(frame: NSRect(x: 135, y: 421, width: 80, height: 28))
-    private let durationField = NSTextField(frame: NSRect(x: 155, y: 381, width: 60, height: 24))
-    private let clockFontField = NSTextField(frame: NSRect(x: 155, y: 341, width: 60, height: 24))
-    private let dateFontField = NSTextField(frame: NSRect(x: 155, y: 301, width: 60, height: 24))
-    private let pomoFontField = NSTextField(frame: NSRect(x: 175, y: 261, width: 60, height: 24))
-    private let ringSizeField = NSTextField(frame: NSRect(x: 175, y: 221, width: 60, height: 24))
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView(.vertical) {
+                VStack(spacing: 14) {
+                    presetsCard
+                    sizeCard
+                    effectsCard
+                    pomodoroCard
+                }
+                .padding(16)
+            }
+            Divider()
+            footer
+        }
+        .frame(width: 440, height: 800)
+    }
+
+    // MARK: 顶部品牌头
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(colors: [.blue, .purple, .pink],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "timer")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            .frame(width: 46, height: 46)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("SodaClock").font(.system(size: 17, weight: .bold))
+                Text("桌面时钟 · 番茄钟").font(.system(size: 11)).foregroundColor(.secondary)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+    }
+
+    // MARK: 配色预设圆点
+    private var presetsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            cardTitle("配色预设", icon: "paintpalette.fill")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 14) {
+                ForEach(colorPresets, id: \.name) { p in
+                    Button { model.applyPreset(p.name) } label: {
+                        VStack(spacing: 6) {
+                            ZStack {
+                                Circle().fill(settingsColor(from: p.progress)).frame(width: 34, height: 34)
+                                Circle().fill(settingsColor(from: p.text)).frame(width: 20, height: 20)
+                            }
+                            .overlay(
+                                Circle().stroke(model.presetName == p.name ? Color.accentColor : Color.clear, lineWidth: 2)
+                                    .frame(width: 38, height: 38)
+                            )
+                            Text(p.name).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .cardStyle()
+    }
+
+    // MARK: 着色效果 + 时钟样式
+    private var effectsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            cardTitle("着色效果", icon: "sparkles")
+            effectSegments(title: "文字", selection: $model.textEffect)
+            effectSegments(title: "圆环", selection: $model.ringEffect)
+            effectSegments(title: "日期", selection: $model.dateEffect)
+            colorRow(title: "文字颜色", color: $model.textColor)
+            colorRow(title: "圆环颜色", color: $model.ringColor)
+            Divider().padding(.vertical, 2)
+            styleSegments(title: "时钟样式", selection: $model.clockStyle)
+        }
+        .cardStyle()
+    }
+
+    // MARK: 字号与尺寸
+    private var sizeCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            cardTitle("字号与尺寸", icon: "textformat.size")
+            sliderRow(title: "时钟字号", value: $model.clockFontSize, range: 12...80, step: 1)
+            sliderRow(title: "日期字号", value: $model.dateFontSize, range: 8...40, step: 1)
+            sliderRow(title: "番茄钟字号", value: $model.pomoFontSize, range: 16...90, step: 1)
+            sliderRow(title: "圆环大小", value: $model.ringSize, range: 80...400, step: 5)
+        }
+        .cardStyle()
+    }
+
+    private var pomodoroCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            cardTitle("番茄钟", icon: "timer.circle.fill")
+            sliderRow(title: "倒计时（分钟，保存后生效）", value: $model.duration, range: 1...180, step: 1)
+        }
+        .cardStyle()
+    }
+
+    // MARK: 通用组件
+    private func cardTitle(_ title: String, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 11, weight: .semibold)).foregroundColor(.accentColor)
+            Text(title).font(.system(size: 12, weight: .semibold))
+            Spacer()
+        }
+    }
+
+    private func effectSegments(title: String, selection: Binding<ColorEffect>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 11)).foregroundColor(.secondary)
+            HStack(spacing: 4) {
+                ForEach(ColorEffect.allCases, id: \.self) { e in
+                    segmentButton(label: effectName(e), selected: selection.wrappedValue == e) { selection.wrappedValue = e }
+                }
+            }
+        }
+    }
+
+    private func styleSegments(title: String, selection: Binding<ClockStyle>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 11)).foregroundColor(.secondary)
+            HStack(spacing: 4) {
+                ForEach(ClockStyle.allCases, id: \.self) { s in
+                    segmentButton(label: styleName(s), selected: selection.wrappedValue == s) { selection.wrappedValue = s }
+                }
+            }
+        }
+    }
+
+    private func segmentButton(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.system(size: 11))
+                .frame(maxWidth: .infinity).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Color.accentColor : Color.primary.opacity(0.06)))
+                .foregroundColor(selected ? .white : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func colorRow(title: String, color: Binding<Color>) -> some View {
+        HStack {
+            Text(title).font(.system(size: 11)).foregroundColor(.secondary)
+            Spacer()
+            ColorPicker("", selection: color).frame(width: 46, height: 24)
+        }
+    }
+
+    private func sliderRow(title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double) -> some View {
+        VStack(spacing: 3) {
+            HStack {
+                Text(title).font(.system(size: 11))
+                Spacer()
+                Text("\(Int(value.wrappedValue))")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(.accentColor)
+            }
+            Slider(value: value, in: range, step: step)
+        }
+    }
+
+    private func effectName(_ e: ColorEffect) -> String {
+        switch e { case .solid: return "纯色"; case .gradient: return "双色渐变"; case .rainbow: return "流动彩虹" }
+    }
+
+    private func styleName(_ s: ClockStyle) -> String {
+        switch s { case .classic: return "经典"; case .flipCard: return "翻页卡"; case .flip: return "翻页动画" }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            Button("取消") { onCancel() }
+                .frame(maxWidth: .infinity)
+                .controlSize(.large)
+            Button("保存") { onSave() }
+                .frame(maxWidth: .infinity)
+                .controlSize(.large)
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(16)
+    }
+}
+
+private struct CardStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.primary.opacity(0.06), lineWidth: 1))
+    }
+}
+
+private extension View {
+    func cardStyle() -> some View { self.modifier(CardStyle()) }
+}
+
+final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var onSave: (() -> Void)?
-    private var updating = false
+    private var onLiveChange: (() -> Void)?
+    private let model = SettingsModel()
+    private let originalTheme = theme
 
-    convenience init(onSave: @escaping () -> Void) {
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 540),
+    convenience init(onSave: @escaping () -> Void, onLiveChange: @escaping () -> Void) {
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 800),
                            styleMask: [.titled, .closable, .miniaturizable],
                            backing: .buffered, defer: false)
         win.title = "SodaClock · 设置"
         self.init(window: win)
         self.onSave = onSave
+        self.onLiveChange = onLiveChange
         win.delegate = self
-        buildUI()
-    }
-
-    private func buildUI() {
-        guard let root = window?.contentView else { return }
-
-        root.addSubview(makeLabel("预设方案", NSRect(x: 20, y: 505, width: 110, height: 20)))
-        presetPopup.addItems(withTitles: ["自定义"] + colorPresets.map { $0.name })
-        presetPopup.target = self
-        presetPopup.action = #selector(presetChanged)
-        root.addSubview(presetPopup)
-
-        root.addSubview(makeLabel("文字颜色", NSRect(x: 20, y: 465, width: 110, height: 20)))
-        root.addSubview(makeLabel("圆环颜色", NSRect(x: 20, y: 425, width: 110, height: 20)))
-        root.addSubview(makeLabel("倒计时(分钟)", NSRect(x: 20, y: 385, width: 130, height: 20)))
-        root.addSubview(makeLabel("时钟字号", NSRect(x: 20, y: 345, width: 130, height: 20)))
-        root.addSubview(makeLabel("日期字号", NSRect(x: 20, y: 305, width: 130, height: 20)))
-        root.addSubview(makeLabel("番茄钟字号", NSRect(x: 20, y: 265, width: 150, height: 20)))
-        root.addSubview(makeLabel("圆环大小", NSRect(x: 20, y: 225, width: 150, height: 20)))
-
-        textWell.color = theme.text
-        progressWell.color = theme.progress
-        textWell.target = self
-        textWell.action = #selector(colorChanged)
-        progressWell.target = self
-        progressWell.action = #selector(colorChanged)
-        root.addSubview(textWell)
-        root.addSubview(progressWell)
-        selectMatchingPreset()
-
-        durationField.stringValue = String(theme.durationMinutes)
-        clockFontField.stringValue = String(Int(theme.clockFontSize))
-        dateFontField.stringValue = String(Int(theme.dateFontSize))
-        pomoFontField.stringValue = String(Int(theme.pomoNumberFontSize))
-        ringSizeField.stringValue = String(Int(theme.pomoRingSize))
-        for f in [durationField, clockFontField, dateFontField, pomoFontField, ringSizeField] {
-            f.font = NSFont.systemFont(ofSize: 13)
-            root.addSubview(f)
-        }
-
-        let save = NSButton(title: "保存", target: self, action: #selector(save))
-        save.frame = NSRect(x: 60, y: 150, width: 90, height: 28)
-        save.bezelStyle = .rounded
-        root.addSubview(save)
-
-        let cancel = NSButton(title: "取消", target: self, action: #selector(cancel))
-        cancel.frame = NSRect(x: 190, y: 150, width: 90, height: 28)
-        cancel.bezelStyle = .rounded
-        root.addSubview(cancel)
-    }
-
-    private func makeLabel(_ text: String, _ frame: NSRect) -> NSTextField {
-        let l = NSTextField(frame: frame)
-        l.stringValue = text
-        l.isBezeled = false
-        l.drawsBackground = false
-        l.isEditable = false
-        l.isSelectable = false
-        l.font = NSFont.systemFont(ofSize: 13)
-        l.textColor = .labelColor
-        return l
-    }
-
-    private func selectMatchingPreset() {
-        updating = true
-        var idx = 0
-        for (i, p) in colorPresets.enumerated() {
-            if hexString(p.text) == hexString(textWell.color) &&
-               hexString(p.progress) == hexString(progressWell.color) {
-                idx = i + 1
-                break
-            }
-        }
-        presetPopup.selectItem(at: idx)
-        updating = false
-    }
-
-    @objc private func presetChanged() {
-        guard !updating, presetPopup.indexOfSelectedItem > 0 else { return }
-        let p = colorPresets[presetPopup.indexOfSelectedItem - 1]
-        updating = true
-        textWell.color = p.text
-        progressWell.color = p.progress
-        updating = false
-    }
-
-    @objc private func colorChanged() {
-        guard !updating else { return }
-        updating = true
-        presetPopup.selectItem(at: 0)
-        updating = false
+        model.onLiveChange = { [weak self] in self?.livePreview() }
+        let view = SettingsView(model: model,
+                                onSave: { [weak self] in self?.save() },
+                                onCancel: { [weak self] in self?.cancel() })
+        let host = NSHostingController(rootView: view)
+        host.view.frame = NSRect(x: 0, y: 0, width: 440, height: 800)
+        win.contentView = host.view
     }
 
     func show() {
         window?.center()
-        // 时钟已用系统最高层，设置面板取同级并 orderFrontRegardless 显示在前面
         window?.level = kTopLevel
         window?.orderFrontRegardless()
         window?.makeKeyAndOrderFront(nil)
     }
 
-    func windowWillClose(_ notification: Notification) {
-        onSave = nil
+    func windowWillClose(_ notification: Notification) { onSave = nil; onLiveChange = nil }
+
+    /// 把当前表单值实时写入 theme 并让主窗口重绘（不持久化、不重置计时器）
+    private func livePreview() {
+        theme.text = settingsNSColor(from: model.textColor)
+        theme.progress = settingsNSColor(from: model.ringColor)
+        theme.rebuildDerivedColors()
+        theme.textEffect = model.textEffect
+        theme.ringEffect = model.ringEffect
+        theme.dateEffect = model.dateEffect
+        theme.clockStyle = model.clockStyle
+        theme.clockFontSize = CGFloat(model.clockFontSize)
+        theme.dateFontSize = CGFloat(model.dateFontSize)
+        theme.pomoNumberFontSize = CGFloat(model.pomoFontSize)
+        theme.pomoRingSize = CGFloat(model.ringSize)
+        onLiveChange?()
     }
 
-    @objc private func save() {
-        theme.text = textWell.color
-        theme.progress = progressWell.color
-        theme.rebuildDerivedColors()
-        if let m = Int(durationField.stringValue), m > 0 { theme.durationMinutes = m }
-        if let v = Double(clockFontField.stringValue) { theme.clockFontSize = min(80, max(12, CGFloat(v))) }
-        if let v = Double(dateFontField.stringValue) { theme.dateFontSize = min(40, max(8, CGFloat(v))) }
-        if let v = Double(pomoFontField.stringValue) { theme.pomoNumberFontSize = min(90, max(16, CGFloat(v))) }
-        if let v = Double(ringSizeField.stringValue) { theme.pomoRingSize = min(400, max(80, CGFloat(v))) }
-        theme.save()
-        onSave?()
+    private func cancel() {
+        theme = originalTheme
+        onLiveChange?()
         window?.close()
     }
 
-    @objc private func cancel() {
+    private func save() {
+        theme.text = settingsNSColor(from: model.textColor)
+        theme.progress = settingsNSColor(from: model.ringColor)
+        theme.rebuildDerivedColors()
+        theme.textEffect = model.textEffect
+        theme.ringEffect = model.ringEffect
+        theme.dateEffect = model.dateEffect
+        theme.clockStyle = model.clockStyle
+        theme.durationMinutes = max(1, Int(model.duration))
+        theme.clockFontSize = CGFloat(model.clockFontSize)
+        theme.dateFontSize = CGFloat(model.dateFontSize)
+        theme.pomoNumberFontSize = CGFloat(model.pomoFontSize)
+        theme.pomoRingSize = CGFloat(model.ringSize)
+        theme.save()
+        onSave?()
         window?.close()
     }
 }
@@ -467,13 +925,15 @@ class SettingsWindowController: NSWindowController, NSWindowDelegate {
 // MARK: - 主逻辑
 
 class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var clockWindow: ClocksPanel!   // 数字时钟（独立窗口）
-    private var pomoWindow: ClocksPanel!    // 番茄钟（独立窗口）
+    private var clockWindow: ClocksPanel!
+    private var pomoWindow: ClocksPanel!
     private var settings: SettingsWindowController?
     private var statusItem: NSStatusItem!
     private var clockToggleItem: NSMenuItem?
     private var pomoToggleItem: NSMenuItem?
     private var tickTimer: Timer?
+    private var animTimer: Timer?
+    private var phase: CGFloat = 0
     private var isSettingsOpen = false
 
     private var duration: TimeInterval = TimeInterval(theme.durationMinutes * 60)
@@ -481,10 +941,10 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var endTime: Date?
     private var isRunning = false
 
-    private var clockLabel: NSTextField!
-    private var dateLabel: NSTextField!
+    private var clockView: ClockView!
+    private var dateLabel: EffectLabel!
     private var progressView: CircularProgressView!
-    private var numberView: NumberView!
+    private var numberView: PomoNumberView!
 
     private let timeFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
@@ -505,7 +965,26 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                                          selector: #selector(tick), userInfo: nil, repeats: true)
         RunLoop.main.add(tickTimer!, forMode: .common)
 
-        // 一致性置顶：app 被激活 / 切换 Space 时重新把两个窗口提到最前（事件驱动，非定时器）
+        // 彩虹流动 / 翻页动画的驱动：30fps
+        animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            let rainbow = theme.textEffect == .rainbow || theme.ringEffect == .rainbow ||
+                          theme.dateEffect == .rainbow
+            if rainbow { self.phase = (self.phase + 0.008).truncatingRemainder(dividingBy: 1) }
+            self.clockView.phase = self.phase
+            self.dateLabel.phase = self.phase
+            self.numberView.phase = self.phase
+            self.progressView.phase = self.phase
+            if theme.clockStyle == .flip { self.clockView.advanceFlip() }
+            if rainbow || theme.clockStyle == .flip {
+                self.clockView.needsDisplay = true
+                self.dateLabel.needsDisplay = true
+                self.numberView.needsDisplay = true
+                self.progressView.needsDisplay = true
+            }
+        }
+        RunLoop.main.add(animTimer!, forMode: .common)
+
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                        object: nil, queue: .main) { [weak self] _ in self?.bringToFront() }
@@ -519,7 +998,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.savePreview()
         }
 
-        // 自测：CLOCKS_SELFTEST=2 打开设置面板并抓图，验证预设方案下拉
+        // 自测 2：设置面板抓图
         if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "2" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self = self else { return }
@@ -538,7 +1017,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
-        // 自测 4：验证拖动位移 / 原地点击切换 / 置顶层级
+        // 自测 4：拖动 / 点击 / 层级
         if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "4" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self = self,
@@ -550,18 +1029,16 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 dv.finishDrag(tap: false)
                 let f1 = self.pomoWindow.frame
                 print("DRAG dx=\(f1.origin.x - f0.origin.x) dy=\(f1.origin.y - f0.origin.y)")
-
                 let r0 = self.isRunning
                 dv.beginDrag(at: start)
                 dv.finishDrag(tap: true)
                 print("TAP running \(r0) -> \(self.isRunning)")
-
                 print("LEVEL=\(kTopLevel.rawValue) clockVisible=\(self.clockWindow.isVisible) pomoVisible=\(self.pomoWindow.isVisible)")
                 exit(0)
             }
         }
 
-        // 自测 6：验证置顶相关窗口属性（尤其 hidesOnDeactivate 必须为 false）
+        // 自测 6：置顶属性
         if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "6" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self = self, let w = self.clockWindow else { return }
@@ -573,7 +1050,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
-        // 自测 5：持续记录自身窗口真实状态，用于诊断"切换 app 后消失"
+        // 自测 5：持续记录窗口真实状态
         if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "5" {
             let logPath = "/tmp/cw_watch.log"
             try? Data().write(to: URL(fileURLWithPath: logPath))
@@ -626,12 +1103,8 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.backgroundColor = .clear
         w.hasShadow = false
         w.level = kTopLevel
-        // 核心修复：NSPanel 默认 hidesOnDeactivate=true，本 app 一旦失活
-        // （点击别的 app）窗口就被系统 orderOut，这正是"切换 app 就消失"的根因。
         w.hidesOnDeactivate = false
-        // 参考 SkyLightWindow：允许登录前显示，且不被"循环窗口/切换 app"带走
         w.canBecomeVisibleWithoutLogin = true
-        // 拖动交给 DragView 显式处理，避免与系统背景拖动冲突
         w.isMovableByWindowBackground = false
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary,
                                 .stationary, .ignoresCycle]
@@ -641,7 +1114,6 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func buildClockWindow() {
-        // 布局：日期在上、时间在下，两者水平居中；尺寸随字号自适应
         let width: CGFloat = 260
         let pad: CGFloat = 6
         let dateH = theme.dateFontSize + 6
@@ -651,15 +1123,18 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         clockWindow = makePanel(size: size)
         let root = clockWindow.contentView!
 
-        // AppKit 坐标原点在左下：时间行在下(靠近底)，日期行在上
-        clockLabel = makeLabel(frame: NSRect(x: 0, y: pad, width: width, height: timeH),
-                               fontSize: theme.clockFontSize, mono: true, color: theme.text)
-        clockLabel.alignment = .center
-        root.addSubview(clockLabel)
+        clockView = ClockView(frame: NSRect(x: 0, y: pad, width: width, height: timeH))
+        clockView.fontSize = theme.clockFontSize
+        clockView.style = theme.clockStyle
+        clockView.effect = theme.textEffect
+        clockView.textShadow = theme.shadow
+        root.addSubview(clockView)
 
-        dateLabel = makeLabel(frame: NSRect(x: 0, y: pad + timeH, width: width, height: dateH),
-                              fontSize: theme.dateFontSize, mono: false, color: theme.secondary)
-        dateLabel.alignment = .center
+        dateLabel = EffectLabel(frame: NSRect(x: 0, y: pad + timeH, width: width, height: dateH))
+        dateLabel.font = NSFont.systemFont(ofSize: theme.dateFontSize)
+        dateLabel.effect = theme.dateEffect
+        dateLabel.solid = theme.secondary
+        dateLabel.textShadow = theme.shadow
         root.addSubview(dateLabel)
 
         root.menu = makeContextMenu()
@@ -681,16 +1156,18 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let pad: CGFloat = 7
         progressView = CircularProgressView(frame: NSRect(x: pad, y: pad,
                                                           width: s - 2 * pad, height: s - 2 * pad))
+        progressView.effect = theme.ringEffect
         root.addSubview(progressView)
 
         let inner = NSSize(width: s - 34, height: s - 34)
-        numberView = NumberView(frame: NSRect(x: (s - inner.width) / 2,
-                                              y: (s - inner.height) / 2,
-                                              width: inner.width, height: inner.height))
+        numberView = PomoNumberView(frame: NSRect(x: (s - inner.width) / 2,
+                                                  y: (s - inner.height) / 2,
+                                                  width: inner.width, height: inner.height))
+        numberView.fontSize = theme.pomoNumberFontSize
+        numberView.effect = theme.textEffect
         root.addSubview(numberView)
 
         (root as? DragView)?.onTap = { [weak self] in self?.handleTap() }
-
         root.menu = makeContextMenu()
 
         let f = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -732,6 +1209,9 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let p = NSMenuItem(title: pomodoroToggleTitle, action: #selector(togglePomodoro), keyEquivalent: "")
         p.target = self
         m.addItem(p)
+        let all = NSMenuItem(title: "显示全部窗口", action: #selector(showAll), keyEquivalent: "")
+        all.target = self
+        m.addItem(all)
         m.addItem(NSMenuItem.separator())
         let s = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
         s.target = self
@@ -741,46 +1221,47 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return m
     }
 
-    private func makeLabel(frame: NSRect, fontSize: CGFloat,
-                           mono: Bool, color: NSColor) -> NSTextField {
-        let label = NSTextField(frame: frame)
-        label.font = mono
-            ? NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .light)
-            : NSFont.systemFont(ofSize: fontSize, weight: .regular)
-        label.textColor = color
-        label.isBezeled = false
-        label.drawsBackground = false
-        label.isEditable = false
-        label.isSelectable = false
-        label.shadow = theme.shadow
-        return label
-    }
-
     // MARK: 置顶辅助
 
-    private func bringToFront() {
-        if theme.showClock { clockWindow.orderFrontRegardless() }
-        if theme.showPomodoro { pomoWindow.orderFrontRegardless() }
+    /// 统一显隐入口：显示前先 orderOut 清掉系统可能残留的隐藏态，再强制置前。
+    /// 不信任窗口的 isVisible —— hidesOnDeactivate 场景下它会撒谎。
+    private func ensureVisible(_ w: NSWindow, show: Bool) {
+        w.orderOut(nil)
+        if show { w.orderFrontRegardless() }
     }
 
-    // MARK: 开关与位置保存
+    private func bringToFront() {
+        if theme.showClock {
+            if clockWindow.isVisible { clockWindow.orderFrontRegardless() }
+            else { ensureVisible(clockWindow, show: true) }
+        }
+        if theme.showPomodoro {
+            if pomoWindow.isVisible { pomoWindow.orderFrontRegardless() }
+            else { ensureVisible(pomoWindow, show: true) }
+        }
+    }
 
     @objc private func toggleClock() {
         theme.showClock = !theme.showClock
-        if theme.showClock { clockWindow.orderFrontRegardless() }
-        else { clockWindow.orderOut(nil) }
+        ensureVisible(clockWindow, show: theme.showClock)
         theme.save()
         refreshMenus()
     }
 
     @objc private func togglePomodoro() {
         theme.showPomodoro = !theme.showPomodoro
-        if theme.showPomodoro {
-            pomoWindow.orderFrontRegardless()
-            updateDisplay()
-        } else {
-            pomoWindow.orderOut(nil)
-        }
+        ensureVisible(pomoWindow, show: theme.showPomodoro)
+        if theme.showPomodoro { updateDisplay() }
+        theme.save()
+        refreshMenus()
+    }
+
+    /// 兜底恢复：无论当前状态如何，强制两个窗口都出现。
+    @objc private func showAll() {
+        theme.showClock = true
+        theme.showPomodoro = true
+        bringToFront()
+        updateDisplay()
         theme.save()
         refreshMenus()
     }
@@ -804,8 +1285,8 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func tick() {
         let now = Date()
-        clockLabel.stringValue = timeFormatter.string(from: now)
-        dateLabel.stringValue = dateFormatter.string(from: now)
+        clockView.setText(timeFormatter.string(from: now))
+        dateLabel.string = dateFormatter.string(from: now)
         if isRunning, let end = endTime {
             remaining = max(0, end.timeIntervalSince(now))
             if remaining <= 0 {
@@ -853,27 +1334,39 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func openSettings() {
         isSettingsOpen = true
-        settings = SettingsWindowController { [weak self] in
-            guard let self = self else { return }
-            self.duration = TimeInterval(theme.durationMinutes * 60)
-            self.remaining = self.duration
-            self.isRunning = false
-            self.endTime = nil
-            self.applyTheme()
-            self.updateDisplay()
-            self.isSettingsOpen = false
-        }
+        settings = SettingsWindowController(
+            onSave: { [weak self] in
+                guard let self = self else { return }
+                self.duration = TimeInterval(theme.durationMinutes * 60)
+                self.remaining = self.duration
+                self.isRunning = false
+                self.endTime = nil
+                self.applyTheme()
+                self.updateDisplay()
+                self.isSettingsOpen = false
+            },
+            onLiveChange: { [weak self] in
+                guard let self = self else { return }
+                // 实时预览：只重绘，不重置倒计时、不写盘
+                self.applyTheme()
+            }
+        )
         settings?.show()
     }
 
     private func applyTheme() {
-        // 颜色
-        clockLabel.textColor = theme.text
-        dateLabel.textColor = theme.secondary
-        clockLabel.shadow = theme.shadow
-        dateLabel.shadow = theme.shadow
+        clockView.effect = theme.textEffect
+        clockView.style = theme.clockStyle
+        clockView.fontSize = theme.clockFontSize
+        clockView.textShadow = theme.shadow
+        dateLabel.effect = theme.dateEffect
+        dateLabel.solid = theme.secondary
+        dateLabel.font = NSFont.systemFont(ofSize: theme.dateFontSize)
+        dateLabel.textShadow = theme.shadow
+        numberView.effect = theme.textEffect
+        progressView.effect = theme.ringEffect
 
-        // 字号 / 尺寸变化：就地重排，保持窗口左上角位置不变
+        // 尺寸变化：就地重排，保持窗口左上角位置不变
         let cw = clockWindow.frame
         let newClockH = (theme.dateFontSize + 6) + (theme.clockFontSize + 12) + 12
         let clockTop = cw.origin.y + cw.height
@@ -882,10 +1375,8 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let pad: CGFloat = 6
         let timeH = theme.clockFontSize + 12
         let dateH = theme.dateFontSize + 6
-        clockLabel.frame = NSRect(x: 0, y: pad, width: cw.width, height: timeH)
+        clockView.frame = NSRect(x: 0, y: pad, width: cw.width, height: timeH)
         dateLabel.frame = NSRect(x: 0, y: pad + timeH, width: cw.width, height: dateH)
-        clockLabel.font = NSFont.monospacedDigitSystemFont(ofSize: theme.clockFontSize, weight: .medium)
-        dateLabel.font = NSFont.systemFont(ofSize: theme.dateFontSize)
 
         let pw = pomoWindow.frame
         let s = theme.pomoRingSize
@@ -897,6 +1388,8 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let inner = s - 34
         numberView.frame = NSRect(x: (s - inner) / 2, y: (s - inner) / 2,
                                   width: inner, height: inner)
+        clockView.needsDisplay = true
+        dateLabel.needsDisplay = true
         numberView.needsDisplay = true
         progressView.needsDisplay = true
         updateDisplay()

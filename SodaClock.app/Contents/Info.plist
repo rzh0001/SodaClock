@@ -3,13 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>ClocksWidget</string>
+    <string>SodaClock</string>
     <key>CFBundleIdentifier</key>
-    <string>com.local.ClocksWidget</string>
+    <string>com.local.SodaClock</string>
     <key>CFBundleName</key>
     <string>SodaClock</string>
     <key>CFBundleDisplayName</key>
     <string>SodaClock</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSUIElement</key>
