@@ -8,7 +8,7 @@
 
 ## 下载安装
 
-从 [Releases](https://github.com/rzh0001/SodaClock/releases) 下载 `SodaClock.zip`，解压得到 `SodaClock.app`。
+从 [Releases](https://github.com/rzh0001/SodaClock/releases) 下载 `SodaClock.dmg`，双击挂载后把 `SodaClock.app` 拖进「应用程序」文件夹即可。（也提供 `SodaClock.zip`，解压即用。）
 
 由于应用未使用 Apple 开发者证书签名，首次打开可能被系统拦截。解压后在终端执行：
 
