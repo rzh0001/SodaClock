@@ -6,6 +6,18 @@
 
 ![全屏场景下的悬浮时钟](screenshot-fullscreen.png)
 
+## 下载安装
+
+从 [Releases](https://github.com/rzh0001/SodaClock/releases) 下载 `SodaClock.zip`，解压得到 `SodaClock.app`。
+
+由于应用未使用 Apple 开发者证书签名，首次打开可能被系统拦截。解压后在终端执行：
+
+```bash
+xattr -cr SodaClock.app
+```
+
+再双击打开即可。也可右键点击 app → 「打开」→ 再次点「打开」来绕过拦截。
+
 ## 使用
 
 双击 `SodaClock.app` 即可。窗口置顶、可拖动；菜单栏图标可显示/隐藏、打开设置、退出。
