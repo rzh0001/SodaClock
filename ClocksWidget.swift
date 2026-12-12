@@ -79,16 +79,32 @@ let colorPresets: [ColorPreset] = [
 
 // MARK: - 视觉效果 / 时钟样式
 
-enum ColorEffect: String {
+enum ColorEffect: String, CaseIterable {
     case solid     // 纯色
     case gradient  // 双色渐变（文字色 → 圆环色）
     case rainbow   // 流动彩虹
+
+    var displayName: String {
+        switch self {
+        case .solid: return "纯色"
+        case .gradient: return "双色渐变"
+        case .rainbow: return "流动彩虹"
+        }
+    }
 }
 
-enum ClockStyle: String {
+enum ClockStyle: String, CaseIterable {
     case classic   // 经典单行
     case flipCard  // 翻页卡片（静态）
     case flip      // 翻页动画
+
+    var displayName: String {
+        switch self {
+        case .classic: return "经典"
+        case .flipCard: return "翻页卡"
+        case .flip: return "翻页动画"
+        }
+    }
 }
 
 // MARK: - 主题（可变，设置面板保存后实时更新）
@@ -596,9 +612,6 @@ private func settingsNSColor(from c: Color) -> NSColor {
     return .blue
 }
 
-extension ColorEffect: CaseIterable {}
-extension ClockStyle: CaseIterable {}
-
 final class SettingsModel: ObservableObject {
     var onLiveChange: (() -> Void)?
     private var updating = false
@@ -765,7 +778,7 @@ private struct SettingsView: View {
             Text(title).font(.system(size: 11)).foregroundColor(.secondary)
             HStack(spacing: 4) {
                 ForEach(ColorEffect.allCases, id: \.self) { e in
-                    segmentButton(label: effectName(e), selected: selection.wrappedValue == e) { selection.wrappedValue = e }
+                    segmentButton(label: e.displayName, selected: selection.wrappedValue == e) { selection.wrappedValue = e }
                 }
             }
         }
@@ -776,7 +789,7 @@ private struct SettingsView: View {
             Text(title).font(.system(size: 11)).foregroundColor(.secondary)
             HStack(spacing: 4) {
                 ForEach(ClockStyle.allCases, id: \.self) { s in
-                    segmentButton(label: styleName(s), selected: selection.wrappedValue == s) { selection.wrappedValue = s }
+                    segmentButton(label: s.displayName, selected: selection.wrappedValue == s) { selection.wrappedValue = s }
                 }
             }
         }
@@ -811,14 +824,6 @@ private struct SettingsView: View {
             }
             Slider(value: value, in: range, step: step)
         }
-    }
-
-    private func effectName(_ e: ColorEffect) -> String {
-        switch e { case .solid: return "纯色"; case .gradient: return "双色渐变"; case .rainbow: return "流动彩虹" }
-    }
-
-    private func styleName(_ s: ClockStyle) -> String {
-        switch s { case .classic: return "经典"; case .flipCard: return "翻页卡"; case .flip: return "翻页动画" }
     }
 
     private var footer: some View {
@@ -881,8 +886,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) { onSave = nil; onLiveChange = nil }
 
-    /// 把当前表单值实时写入 theme 并让主窗口重绘（不持久化、不重置计时器）
-    private func livePreview() {
+    /// 把表单值同步到 theme；实时预览与保存共用，仅保存时写入倒计时时长。
+    private func syncModelToTheme(includeDuration: Bool) {
         theme.text = settingsNSColor(from: model.textColor)
         theme.progress = settingsNSColor(from: model.ringColor)
         theme.rebuildDerivedColors()
@@ -894,6 +899,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         theme.dateFontSize = CGFloat(model.dateFontSize)
         theme.pomoNumberFontSize = CGFloat(model.pomoFontSize)
         theme.pomoRingSize = CGFloat(model.ringSize)
+        if includeDuration { theme.durationMinutes = max(1, Int(model.duration)) }
+    }
+
+    /// 实时预览：写入 theme 并重绘，但不持久化、不重置计时器
+    private func livePreview() {
+        syncModelToTheme(includeDuration: false)
         onLiveChange?()
     }
 
@@ -904,18 +915,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func save() {
-        theme.text = settingsNSColor(from: model.textColor)
-        theme.progress = settingsNSColor(from: model.ringColor)
-        theme.rebuildDerivedColors()
-        theme.textEffect = model.textEffect
-        theme.ringEffect = model.ringEffect
-        theme.dateEffect = model.dateEffect
-        theme.clockStyle = model.clockStyle
-        theme.durationMinutes = max(1, Int(model.duration))
-        theme.clockFontSize = CGFloat(model.clockFontSize)
-        theme.dateFontSize = CGFloat(model.dateFontSize)
-        theme.pomoNumberFontSize = CGFloat(model.pomoFontSize)
-        theme.pomoRingSize = CGFloat(model.ringSize)
+        syncModelToTheme(includeDuration: true)
         theme.save()
         onSave?()
         window?.close()
@@ -934,7 +934,6 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var tickTimer: Timer?
     private var animTimer: Timer?
     private var phase: CGFloat = 0
-    private var isSettingsOpen = false
 
     private var duration: TimeInterval = TimeInterval(theme.durationMinutes * 60)
     private var remaining: TimeInterval = TimeInterval(theme.durationMinutes * 60)
@@ -976,12 +975,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.numberView.phase = self.phase
             self.progressView.phase = self.phase
             if theme.clockStyle == .flip { self.clockView.advanceFlip() }
-            if rainbow || theme.clockStyle == .flip {
-                self.clockView.needsDisplay = true
-                self.dateLabel.needsDisplay = true
-                self.numberView.needsDisplay = true
-                self.progressView.needsDisplay = true
-            }
+            if rainbow || theme.clockStyle == .flip { self.refreshViews() }
         }
         RunLoop.main.add(animTimer!, forMode: .common)
 
@@ -998,27 +992,26 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.savePreview()
         }
 
-        // 自测 2：设置面板抓图
-        if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "2" {
+        runSelfTest()
+    }
+
+    // MARK: 自测（CLOCKS_SELFTEST 环境变量触发，正常运行不执行）
+    /// 调试辅助：用环境变量触发截图 / 拖动 / 置顶等自检，与主启动流程隔离。
+    private func runSelfTest() {
+        switch ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] {
+        case "2":  // 设置面板抓图
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self = self else { return }
                 self.openSettings()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    if let v = self.settings?.window?.contentView,
-                       let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
-                        v.cacheDisplay(in: v.bounds, to: rep)
-                        if let data = rep.representation(using: .png, properties: [:]) {
-                            try? data.write(to: URL(fileURLWithPath: "/tmp/clocks_preview_settings.png"))
-                        }
+                    if let v = self.settings?.window?.contentView {
+                        self.snapshot(v, to: "/tmp/clocks_preview_settings.png")
                     }
                     print("SELFTEST clock=\(theme.showClock) pomo=\(theme.showPomodoro)")
                     exit(0)
                 }
             }
-        }
-
-        // 自测 4：拖动 / 点击 / 层级
-        if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "4" {
+        case "4":  // 拖动 / 点击 / 层级
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self = self,
                       let dv = self.pomoWindow.contentView as? DragView else { exit(9) }
@@ -1036,10 +1029,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 print("LEVEL=\(kTopLevel.rawValue) clockVisible=\(self.clockWindow.isVisible) pomoVisible=\(self.pomoWindow.isVisible)")
                 exit(0)
             }
-        }
-
-        // 自测 6：置顶属性
-        if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "6" {
+        case "6":  // 置顶属性
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self = self, let w = self.clockWindow else { return }
                 print("CHECK level=\(w.level.rawValue) hidesOnDeactivate=\(w.hidesOnDeactivate)")
@@ -1048,10 +1038,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 print("CHECK isVisible=\(w.isVisible) alpha=\(w.alphaValue)")
                 exit(0)
             }
-        }
-
-        // 自测 5：持续记录窗口真实状态
-        if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "5" {
+        case "5":  // 持续记录窗口真实状态
             let logPath = "/tmp/cw_watch.log"
             try? Data().write(to: URL(fileURLWithPath: logPath))
             var n = 0
@@ -1078,9 +1065,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if n >= 24 { exit(0) }
             }
             RunLoop.main.add(watch, forMode: .common)
-        }
-
-        if ProcessInfo.processInfo.environment["CLOCKS_SELFTEST"] == "3" {
+        case "3":  // 显隐开关
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 guard let self = self else { return }
                 print("initial visible: clock=\(self.clockWindow.isVisible) pomo=\(self.pomoWindow.isVisible)")
@@ -1093,7 +1078,16 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 print("config: \(String(data: (try? Data(contentsOf: configURL())) ?? Data(), encoding: .utf8) ?? "none")")
                 exit(0)
             }
+        default: break
         }
+    }
+
+    /// 主屏右上角的默认窗口位置，x 固定距右 14pt，y 距顶由 yInset 决定。
+    private func topRightFrame(size: NSSize, yInset: CGFloat) -> NSRect {
+        let f = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return NSRect(x: f.maxX - size.width - 14,
+                      y: f.maxY - size.height - yInset,
+                      width: size.width, height: size.height)
     }
 
     private func makePanel(size: NSSize) -> ClocksPanel {
@@ -1139,11 +1133,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         root.menu = makeContextMenu()
 
-        let f = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let defaultFrame = NSRect(x: f.maxX - size.width - 14,
-                                  y: f.maxY - size.height - 14,
-                                  width: size.width, height: size.height)
-        clockWindow.setFrame(theme.clockFrame ?? defaultFrame, display: true)
+        clockWindow.setFrame(theme.clockFrame ?? topRightFrame(size: size, yInset: 14), display: true)
         if theme.showClock { clockWindow.orderFrontRegardless() }
     }
 
@@ -1170,11 +1160,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         (root as? DragView)?.onTap = { [weak self] in self?.handleTap() }
         root.menu = makeContextMenu()
 
-        let f = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let defaultFrame = NSRect(x: f.maxX - size.width - 14,
-                                  y: f.maxY - size.height - 100,
-                                  width: size.width, height: size.height)
-        pomoWindow.setFrame(theme.pomodoroFrame ?? defaultFrame, display: true)
+        pomoWindow.setFrame(theme.pomodoroFrame ?? topRightFrame(size: size, yInset: 100), display: true)
         if theme.showPomodoro { pomoWindow.orderFrontRegardless() }
         updateDisplay()
     }
@@ -1333,7 +1319,6 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func openSettings() {
-        isSettingsOpen = true
         settings = SettingsWindowController(
             onSave: { [weak self] in
                 guard let self = self else { return }
@@ -1343,7 +1328,6 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.endTime = nil
                 self.applyTheme()
                 self.updateDisplay()
-                self.isSettingsOpen = false
             },
             onLiveChange: { [weak self] in
                 guard let self = self else { return }
@@ -1388,10 +1372,7 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let inner = s - 34
         numberView.frame = NSRect(x: (s - inner) / 2, y: (s - inner) / 2,
                                   width: inner, height: inner)
-        clockView.needsDisplay = true
-        dateLabel.needsDisplay = true
-        numberView.needsDisplay = true
-        progressView.needsDisplay = true
+        refreshViews()
         updateDisplay()
     }
 
@@ -1409,13 +1390,26 @@ class ClocksAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         capture(pomoWindow, to: "/tmp/clocks_preview_pomo.png")
     }
 
-    private func capture(_ w: NSWindow, to path: String) {
-        guard let v = w.contentView,
-              let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+    /// 四个绘制视图统一标记重绘（动画 / 主题重建时用）。
+    private func refreshViews() {
+        clockView.needsDisplay = true
+        dateLabel.needsDisplay = true
+        numberView.needsDisplay = true
+        progressView.needsDisplay = true
+    }
+
+    /// 把视图内容渲染为 PNG 写入路径（预览 / 自测共用）。
+    private func snapshot(_ v: NSView, to path: String) {
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
         v.cacheDisplay(in: v.bounds, to: rep)
         if let data = rep.representation(using: .png, properties: [:]) {
             try? data.write(to: URL(fileURLWithPath: path))
         }
+    }
+
+    private func capture(_ w: NSWindow, to path: String) {
+        guard let v = w.contentView else { return }
+        snapshot(v, to: path)
     }
 }
 
